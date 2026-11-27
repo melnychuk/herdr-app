@@ -175,6 +175,9 @@ pub struct TerminalView {
     grid: Rc<RefCell<Grid>>,
     focus: FocusHandle,
     was_focused: bool,
+    /// Only physical keys sent to this view may produce a release here.
+    keys_down: HashMap<String, Keystroke>,
+    _key_focus: Vec<Subscription>,
     /// The window frame this terminal was last put on screen in (`FRAME`).
     shown_in: Cell<u64>,
     /// When the person last typed here: output right after is shown at once.
@@ -346,6 +349,8 @@ impl TerminalView {
             })),
             focus: cx.focus_handle(),
             was_focused: false,
+            keys_down: HashMap::new(),
+            _key_focus: Vec::new(),
             shown_in: Cell::new(0),
             typed_at: Cell::new(None),
             scrolled: point(0.0, 0.0),
@@ -664,6 +669,7 @@ impl TerminalView {
 
     /// A hidden pane cannot render its focus loss.
     pub fn blur(&mut self) {
+        self.release_keys();
         if self.was_focused {
             self.was_focused = false;
             let g = self.grid.borrow();
@@ -1034,8 +1040,30 @@ impl TerminalView {
         }
         let bytes = key_bytes(&mut self.grid.borrow_mut().vt, ev);
         if let Some(bytes) = bytes {
+            if !bytes.is_empty() && self.grid.borrow().vt.kitty_keyboard_flags() & 2 != 0 {
+                self.keys_down.insert(k.key.clone(), k.clone());
+            }
             self.send(&bytes);
             cx.stop_propagation();
+        }
+    }
+
+    fn key_up(&mut self, ev: &KeyUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.keys_down.remove(&ev.keystroke.key).is_none() { return; }
+        let bytes = key_release_bytes(&mut self.grid.borrow_mut().vt, &ev.keystroke);
+        if let Some(bytes) = bytes {
+            self.send(&bytes);
+            cx.stop_propagation();
+        }
+    }
+
+    // Stop held-key consumers before another pane, a dialog or another window
+    // takes focus. A later real key-up must not be sent to a different terminal.
+    fn release_keys(&mut self) {
+        let keys = std::mem::take(&mut self.keys_down);
+        for key in keys.into_values() {
+            let bytes = key_release_bytes(&mut self.grid.borrow_mut().vt, &key);
+            if let Some(bytes) = bytes { self.send(&bytes); }
         }
     }
 
@@ -1645,6 +1673,18 @@ fn paste_image_fallback(vt: &mut vt::Vt, text: Option<&str>) -> Option<Vec<u8>> 
 /// What a key press sends to the program: the key described to libghostty,
 /// which encodes it once, in the mode the program asked for (as Ghostty does).
 fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
+    let action = if ev.is_held { GHOSTTY_KEY_ACTION_REPEAT } else { GHOSTTY_KEY_ACTION_PRESS };
+    key_bytes_action(vt, ev, action)
+}
+
+fn key_release_bytes(vt: &mut vt::Vt, keystroke: &Keystroke) -> Option<Vec<u8>> {
+    // Legacy shells and programs that did not request event types get no key-ups.
+    if vt.kitty_keyboard_flags() & 2 == 0 { return None; }
+    let event = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+    key_bytes_action(vt, &event, GHOSTTY_KEY_ACTION_RELEASE)
+}
+
+fn key_bytes_action(vt: &mut vt::Vt, ev: &KeyDownEvent, action: GhosttyKeyAction) -> Option<Vec<u8>> {
     // GPUI sets this preference on replayed shortcut prefixes too; only
     // Windows' native composition previews defer to the text input handler.
     #[cfg(windows)]
@@ -1682,7 +1722,7 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
         }
     }
     let Some((key, shifted, unshifted)) = map_key(&k.key) else {
-        return k.key_char.as_ref().map(|text| text.as_bytes().to_vec());
+        return if action == GHOSTTY_KEY_ACTION_RELEASE { None } else { k.key_char.as_ref().map(|text| text.as_bytes().to_vec()) };
     };
     let mut mods: GhosttyMods = 0;
     if m.shift || shifted {
@@ -1703,9 +1743,13 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     if m.platform {
         mods |= GHOSTTY_MODS_SUPER as GhosttyMods;
     }
-    let text = match k.key.as_str() {
-        "space" => Some(" ".to_owned()),
-        _ => k.key_char.clone(),
+    let text = if action == GHOSTTY_KEY_ACTION_RELEASE {
+        None
+    } else {
+        match k.key.as_str() {
+            "space" => Some(" ".to_owned()),
+            _ => k.key_char.clone(),
+        }
     };
     // macOS translates Option into text unless it is configured as Alt.
     // That text can be ASCII too (Slovenian Shift-Option-2 -> "@").
@@ -1720,7 +1764,7 @@ fn key_bytes(vt: &mut vt::Vt, ev: &KeyDownEvent) -> Option<Vec<u8>> {
     if m.alt && !option_as_alt && text.as_deref().is_some_and(|t| !t.is_empty() && (cfg!(target_os = "macos") || !t.is_ascii())) {
         consumed |= GHOSTTY_MODS_ALT as GhosttyMods;
     }
-    Some(vt.encode_key(key, mods, consumed, text.as_deref(), unshifted))
+    Some(vt.encode_key_action(key, mods, consumed, text.as_deref(), unshifted, action))
 }
 
 fn control_alias_bytes(vt: &mut vt::Vt, key: GhosttyKey, text: &str, shifted: bool, legacy: Vec<u8>) -> Vec<u8> {
@@ -2456,6 +2500,12 @@ impl EntityInputHandler for TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._key_focus.is_empty() {
+            self._key_focus.push(cx.on_focus_out(&self.focus, window, |this, _, _, _| this.release_keys()));
+            self._key_focus.push(cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() { this.release_keys(); }
+            }));
+        }
         self.publish_scroll_if_changed(cx);
         crate::bench::count(&crate::bench::TERMINAL);
         let terminal_focused = self.focus.is_focused(window);
@@ -2530,6 +2580,7 @@ impl Render for TerminalView {
                 }
             }))
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(Self::key_up))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.dropped(paths.paths().to_vec(), cx)))
             .on_drop(cx.listener(Self::dropped_from_mod))
             .on_scroll_wheel(cx.listener(Self::scroll))
@@ -4711,6 +4762,52 @@ mod tests {
             is_held: false,
             prefer_character_input: false,
         }
+    }
+
+    #[test]
+    fn kitty_reports_physical_space_press_repeat_and_release() {
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"\x1b[>15u");
+        let mut space = press("space", Some(" "));
+        assert_eq!(key_bytes(&mut vt, &space).unwrap(), b"\x1b[32u");
+        space.is_held = true;
+        assert_eq!(key_bytes(&mut vt, &space).unwrap(), b"\x1b[32;1:2u");
+        assert_eq!(super::key_release_bytes(&mut vt, &space.keystroke).unwrap(), b"\x1b[32;1:3u");
+        space.is_held = false;
+        assert_eq!(key_bytes(&mut vt, &space).unwrap(), b"\x1b[32u", "a second tap is not a repeat");
+    }
+
+    #[test]
+    fn key_releases_do_not_leak_into_legacy_or_unrequested_modes() {
+        let mut space = press("space", Some(" "));
+        space.is_held = true;
+        for flags in [0, 1, 9, 13] {
+            let mut vt = Vt::new(20, 3);
+            vt.write(format!("\x1b[>{flags}u").as_bytes());
+            let expected = if flags & 8 == 0 { b" ".as_slice() } else { b"\x1b[32u" };
+            assert_eq!(key_bytes(&mut vt, &space).unwrap(), expected, "flags={flags}");
+            assert!(super::key_release_bytes(&mut vt, &space.keystroke).is_none());
+        }
+        let mut vt = Vt::new(20, 3);
+        vt.write(b"\x1b[>15u");
+        let unknown = press("unmapped-key", Some(" "));
+        assert!(super::key_release_bytes(&mut vt, &unknown.keystroke).is_none(), "never replay a text commit on key-up");
+        vt.write(b"\x1b[<u");
+        assert!(super::key_release_bytes(&mut vt, &space.keystroke).is_none(), "honor a program disabling event types");
+    }
+
+    #[gpui::test]
+    fn blurring_a_terminal_releases_and_forgets_held_keys(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let terminal = cx.new(|cx| super::TerminalView::attach(crate::hc::offline(), "t1".into(), (20, 3), cx));
+        terminal.update(cx, |terminal, _| {
+            terminal.grid.borrow_mut().vt.write(b"\x1b[>15u");
+            terminal.keys_down.insert("space".into(), press("space", Some(" ")).keystroke);
+            terminal.blur();
+            assert!(terminal.keys_down.is_empty());
+            terminal.blur();
+            assert!(terminal.keys_down.is_empty(), "a later real key-up cannot leak to the next pane");
+        });
     }
 
     #[test]

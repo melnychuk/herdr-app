@@ -578,6 +578,9 @@ shortcuts must then be added by hand.
 - The macOS menu bar runs the same commands and shows the key that keys.json
   binds to each (string actions only). Rebinding updates the menus live.
 - Terminal keys honor the program's negotiated Kitty mode, including on Windows.
+  When a program requests event types, platform key repeats and releases keep
+  their phases. Losing terminal or window focus releases held keys to that
+  terminal, so a held-key action cannot keep running behind a dialog or tab.
 - Windows terminal Escape stays separate from the following key.
 - Search: `ctrl-shift-f` (Cmd-F on macOS) opens a find bar inside the focused terminal;
   Enter/Shift-Enter moves through matches and Escape closes it while the find field
