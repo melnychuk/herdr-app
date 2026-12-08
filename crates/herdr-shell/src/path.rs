@@ -48,6 +48,7 @@ fn command_point(args: &[Bridged], offset: usize, bounds: Bounds<Pixels>) -> Opt
 
 pub(crate) struct NativePath {
     fill: bool,
+    subpixel: bool,
     background: BackgroundSpec,
     stroke_width: Pixels,
     dash_array: Vec<Pixels>,
@@ -74,8 +75,10 @@ impl NativePath {
                 _ => None,
             })
             .unwrap_or_default();
+        let subpixel = commands.iter().any(|op| matches!(op, SpecOp::Method("subpixel", _)));
         Self {
             fill,
+            subpixel,
             background,
             stroke_width: scaled_px(stroke_width),
             dash_array,
@@ -116,7 +119,8 @@ impl NativePath {
 
     fn build(&self, bounds: Bounds<Pixels>, window: &Window) -> Option<gpui::Path<Pixels>> {
         let command_point = |args: &[Bridged], offset, bounds| {
-            command_point(args, offset, bounds).map(|p| p.map(|c| window.pixel_snap(c)))
+            let p = command_point(args, offset, bounds)?;
+            Some(if self.subpixel { p } else { window.pixel_snap_point(p) })
         };
         let mut builder = if self.fill {
             gpui::PathBuilder::fill()
@@ -151,7 +155,7 @@ impl NativePath {
                     command_point(args, 5, bounds)?,
                 ),
                 "close" => builder.close(),
-                "dash_array" => {}
+                "dash_array" | "subpixel" => {}
                 _ => {}
             }
         }

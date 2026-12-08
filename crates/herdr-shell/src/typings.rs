@@ -2231,6 +2231,8 @@ const ELEMENTS: &str = r#"
     add_polygon(points: ReadonlyArray<readonly [import("gpui-shell").PathCoordinate, import("gpui-shell").PathCoordinate]>, closed?: boolean): PathBuilder;
     close(): PathBuilder;
     dash_array(values: readonly number[]): PathBuilder;
+    /** Preserve fractional device pixels for path endpoints and curve controls. By default they snap to device pixels. */
+    subpixel(): PathBuilder;
     build(): Path;
   }
   export const PathBuilder: {

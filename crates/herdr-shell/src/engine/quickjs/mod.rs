@@ -6341,6 +6341,7 @@ globalThis.__gpui = (() => {
       return builder;
     };
     builder.close = () => { commands.push(Object.freeze(["close"])); return builder; };
+    builder.subpixel = () => { commands.push(Object.freeze(["subpixel"])); return builder; };
     builder.dash_array = (values) => {
       if (fill) throw new TypeError("dash_array is only available on stroke paths");
       if (!Array.isArray(values) || values.some((value) => typeof value !== "number" || !Number.isFinite(value) || Math.fround(value) <= 0)) {
@@ -8846,7 +8847,7 @@ impl ShellRuntime {
                 self.push_op_checked(ctx, self.push_op(id, SpecOp::Method(name, bridged)))
             }
             "move_to" | "line_to" | "curve_to" | "cubic_bezier_to" | "arc_to" | "close"
-            | "dash_array" => {
+            | "dash_array" | "subpixel" => {
                 let bridged = args.values(method)?;
                 let name = match method {
                     "move_to" => "move_to",
@@ -8855,6 +8856,7 @@ impl ShellRuntime {
                     "cubic_bezier_to" => "cubic_bezier_to",
                     "arc_to" => "arc_to",
                     "close" => "close",
+                    "subpixel" => "subpixel",
                     _ => "dash_array",
                 };
                 self.push_op_checked(ctx, self.push_op(id, SpecOp::Method(name, bridged)))

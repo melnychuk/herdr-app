@@ -1195,6 +1195,10 @@ indent and the spacing of the indent guides. Set `hard_tabs: true` to insert
 literal tabs. The text renderer chooses the displayed width of tab characters.
 Once a file's style is known, call `state.set_tab_size(4, false)`.
 A viewer opens beside the shell as a pane: `pane.split {direction, mod, props: { file }}`.
+Moving vector art drawn with `window.paint_path` can use
+`PathBuilder.stroke(1.5).subpixel()` (also works with `fill()`) to keep fractional
+curve coordinates. Without `subpixel()`, points still snap to device pixels.
+
 The full surface is in `gpui-kit.d.ts` next to this file.
 
 ### The `herdr` module
