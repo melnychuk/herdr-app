@@ -231,7 +231,17 @@ export interface PaneInfo {
   movable: boolean;
   /** History scroll for a terminal pane's attached view; null for mod panes / alt-screen. Live. */
   scroll?: PaneScroll | null;
+  /** Last painted cell grid for an on-screen pane, in window points. The
+   *  terminal may differ from PaneInfo.terminal after terminal.show. Polled,
+   *  not an additional live invalidation source. */
+  painted_grid?: { terminal: string; cols: number; rows: number; grid: WindowRect };
 }
+
+export interface WindowRect { x: number; y: number; width: number; height: number; }
+
+/** Last layout bounds of a visible mod block in window points, or null.
+ *  Polled; read after layout, not from render. */
+export function blockBounds(id: string): WindowRect | null;
 
 /** Every pane in every tab. A pane header mod finds its own with
  *  `panes().find((p) => p.pane === props().pane)`. Live. */

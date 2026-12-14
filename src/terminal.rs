@@ -124,6 +124,8 @@ struct Grid {
     told_display: Option<DisplayFacts>,
     /// Top-left of the cell grid in window coordinates, from the last paint.
     origin: Point<Pixels>,
+    /// Cell dimensions of the last painted grid (not a pending resize).
+    painted_grid: Option<(Size<Pixels>, u16, u16)>,
     buttons_down: Vec<MouseButton>,
     /// Kitty images uploaded for drawing, by (image, generation, source rect).
     images: HashMap<(u32, u64, [u32; 4]), Arc<RenderImage>>,
@@ -330,6 +332,7 @@ impl TerminalView {
                 vt_cell: (9, 18),
                 told_display: None,
                 origin: Point::default(),
+                painted_grid: None,
                 buttons_down: Vec::new(),
                 images: HashMap::new(),
                 hover: None,
@@ -677,6 +680,26 @@ impl TerminalView {
 
     pub fn on_screen_this_frame(&self) -> bool {
         self.shown_in.get() == FRAME.load(Ordering::Relaxed)
+    }
+
+    /// Actual grid in window points, excluding terminal padding and pane chrome.
+    pub fn painted_grid_json(&self) -> Option<Value> {
+        if !self.on_screen_this_frame() || self.lost || self.ended.is_some() {
+            return None;
+        }
+        let g = self.grid.borrow();
+        let (cell, cols, rows) = g.painted_grid?;
+        if (cell, cols, rows) != (g.cell, g.vt.cols, g.vt.rows) {
+            return None;
+        }
+        Some(json!({
+            "cols": cols, "rows": rows,
+            "grid": {
+                "x": f32::from(g.origin.x), "y": f32::from(g.origin.y),
+                "width": f32::from(cell.width) * f32::from(cols),
+                "height": f32::from(cell.height) * f32::from(rows),
+            },
+        }))
     }
 
     fn send(&self, bytes: &[u8]) {
@@ -2117,6 +2140,7 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, w
     let origin = bounds.origin + point(px(pad_x), px(pad_y + (spare / 2.0).floor()));
     let origin = point(snap(origin.x), snap(origin.y));
     g.origin = origin;
+    g.painted_grid = Some((cell, g.vt.cols, g.vt.rows));
     let frame = g.vt.frame();
     let placements = g.vt.placements();
     let mut images: Vec<(bool, Bounds<Pixels>, Arc<RenderImage>)> = Vec::new();

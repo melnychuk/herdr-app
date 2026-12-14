@@ -596,6 +596,7 @@ thread_local! {
     /// re-render when they change.
     static SNAPSHOT: RefCell<Snapshot> = RefCell::new(Snapshot::default());
     static PANE_VIEWS: RefCell<HashMap<String, gpui::WeakEntity<crate::terminal::TerminalView>>> = RefCell::new(HashMap::new());
+    static BLOCK_BOUNDS: RefCell<HashMap<String, gpui::Bounds<gpui::Pixels>>> = RefCell::new(HashMap::new());
     static AGENT_ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static SHARED: RefCell<Option<SharedStore>> = const { RefCell::new(None) };
     /// Where key commands for each loaded copy go: (copy, mod, sender).
@@ -656,6 +657,14 @@ pub fn publish_spaces(v: Value) -> bool {
 pub fn publish_agents(v: Value) -> bool {
     publish("agents", |s| (std::mem::replace(&mut s.agents, v.clone()), v))
 }
+pub fn begin_block_measurements() {
+    BLOCK_BOUNDS.with_borrow_mut(HashMap::clear);
+}
+
+pub fn measure_block(id: &str, bounds: gpui::Bounds<gpui::Pixels>) {
+    BLOCK_BOUNDS.with_borrow_mut(|map| { map.insert(id.to_owned(), bounds); });
+}
+
 pub fn panes_scrolled() {
     REVISIONS.with_borrow_mut(|r| *r.entry("panes").or_default() += 1);
 }
@@ -759,7 +768,12 @@ fn read(reads: &RefCell<LiveReads>, key: &'static str, f: impl FnOnce(&Snapshot)
                         views.get(&format!("{id}#swap")).and_then(|v| v.upgrade())
                             .or_else(|| views.get(id).and_then(|v| v.upgrade()))
                     }) {
-                        pane["scroll"] = view.read(cx).scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
+                        let view = view.read(cx);
+                        pane["scroll"] = view.scroll_metrics().map(|m| m.json()).unwrap_or(Value::Null);
+                        if let Some(mut grid) = view.painted_grid_json() {
+                            grid["terminal"] = json!(view.address);
+                            pane["painted_grid"] = grid;
+                        }
                     }
                 }
             });
@@ -1196,6 +1210,14 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 })
                 .collect();
             Ok(to_host(&Value::Array(list)))
+        })
+        .function("blockBounds", |a| {
+            let id = from_host(a.value(0)?);
+            let bounds = BLOCK_BOUNDS.with_borrow(|map| id.as_str().and_then(|id| map.get(id)).copied());
+            Ok(to_host(&bounds.map(|b| json!({
+                "x": f32::from(b.origin.x), "y": f32::from(b.origin.y),
+                "width": f32::from(b.size.width), "height": f32::from(b.size.height),
+            })).unwrap_or(Value::Null)))
         })
         .function("window", reader(reads.clone(), "window", |s| &s.window))
         .function("theme", |_| Ok(to_host(&serde_json::to_value(&*crate::settings::theme()).unwrap_or(Value::Null))))
